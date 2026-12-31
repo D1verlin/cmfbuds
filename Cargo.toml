@@ -1,6 +1,6 @@
 [package]
 name = "cmfbuds"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 description = "CMF Buds Pro 2 / Nothing Ear battery widget and ANC controller for RustyFiles Dock"
 license = "MIT"
@@ -18,7 +18,6 @@ windows = { version = "0.58", features = [
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
-    "Win32_Graphics_Imaging",
     "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_System_Com",

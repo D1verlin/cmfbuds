@@ -3,17 +3,17 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr::null_mut;
 
-use windows::Win32::Foundation::{BOOL, COLORREF, HANDLE, HMODULE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use windows::Win32::Foundation::{BOOL, COLORREF, HMODULE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_POINT_2F, D2D_RECT_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
+    D2D_POINT_2F, D2D_RECT_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F,
+    D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-    D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
-    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_FEATURE_LEVEL_DEFAULT, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
     D2D1_RENDER_TARGET_USAGE_GDI_COMPATIBLE, D2D1_ROUNDED_RECT,
-    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1Bitmap, ID2D1DCRenderTarget,
-    ID2D1Factory, ID2D1RenderTarget,
+    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory,
+    ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
@@ -24,17 +24,11 @@ use windows::Win32::Graphics::DirectWrite::{
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
-    AC_SRC_ALPHA, AC_SRC_OVER, AddFontMemResourceEx, BI_RGB, BITMAPINFO, BITMAPINFOHEADER,
-    BLENDFUNCTION, BeginPaint, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC,
-    DeleteObject, EndPaint, GetDC, HBITMAP, HDC, PAINTSTRUCT, ReleaseDC, RemoveFontMemResourceEx,
-    ScreenToClient, SelectObject,
+    AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, BeginPaint,
+    CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, EndPaint, GetDC,
+    HBITMAP, HDC, PAINTSTRUCT, ReleaseDC, ScreenToClient, SelectObject,
 };
-use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
-    WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom,
-    WICDecodeMetadataCacheOnLoad,
-};
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -53,10 +47,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SIZE, WM_TIMER, WM_WINDOWPOSCHANGING, WNDCLASSEXW,
     WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPED, WS_POPUP,
 };
-use windows::core::{Interface, PCWSTR};
+use windows::core::PCWSTR;
 
 use crate::bluetooth::{AncMode, BluetoothController, BtConfig, WM_APP_DATA_UPDATED};
 use crate::dock::{DockEdge, DockHook, DockPlacement, WM_APP_DOCK_CHANGED, compute_placement};
+use crate::i18n::strings_for;
 use crate::look::{LookSnapshot, LookWatcher, Rgba, ThemeKind, WM_APP_LOOK_UPDATED};
 use crate::settings::{AppSettings, PillPosition, set_autostart};
 
@@ -65,13 +60,6 @@ pub const WM_APP_SHOW_FLYOUT: u32 = WM_APP + 104;
 pub const WM_APP_QUIT: u32 = WM_APP + 105;
 
 const IDT_TICK_TIMER: usize = 1001;
-
-// Embedded assets so cmfbuds.exe is a single self-contained binary
-const PNG_LEFT: &[u8] = include_bytes!("../assets/espeon_white_left.png");
-const PNG_RIGHT: &[u8] = include_bytes!("../assets/espeon_white_right.png");
-const PNG_CASE: &[u8] = include_bytes!("../assets/espeon_case.png");
-const FONT_NDOT: &[u8] = include_bytes!("../assets/fonts/ndot_57.otf");
-const FONT_NTYPE: &[u8] = include_bytes!("../assets/fonts/ntype82_regular.otf");
 
 // Menu command IDs
 const CMD_SYNC: u32 = 201;
@@ -101,7 +89,6 @@ struct UiApp {
 
     d2d_factory: ID2D1Factory,
     dwrite_factory: IDWriteFactory,
-    wic_factory: IWICImagingFactory,
 
     pill_rt: Option<ID2D1DCRenderTarget>,
     pill_dc: HDC,
@@ -109,25 +96,17 @@ struct UiApp {
     pill_bits: *mut u32,
     pill_dib_w: i32,
     pill_dib_h: i32,
-    pill_bmp_left: Option<ID2D1Bitmap>,
-    pill_bmp_right: Option<ID2D1Bitmap>,
-    pill_bmp_case: Option<ID2D1Bitmap>,
 
     flyout_rt: Option<ID2D1DCRenderTarget>,
     flyout_dc: HDC,
     flyout_dib: HBITMAP,
     flyout_dib_w: i32,
     flyout_dib_h: i32,
-    flyout_bmp_left: Option<ID2D1Bitmap>,
-    flyout_bmp_right: Option<ID2D1Bitmap>,
-    flyout_bmp_case: Option<ID2D1Bitmap>,
 
     last_placement: Option<DockPlacement>,
     pill_hovered: bool,
     flyout_hovered_btn: u8,
     flyout_pressed_btn: u8,
-
-    font_handles: Vec<HANDLE>,
 }
 
 impl UiApp {
@@ -251,10 +230,6 @@ impl UiApp {
         let Ok(rt) = (unsafe { self.d2d_factory.CreateDCRenderTarget(&props) }) else {
             return false;
         };
-        let base_rt: ID2D1RenderTarget = rt.cast().unwrap();
-        self.pill_bmp_left = load_bitmap_from_memory(&base_rt, &self.wic_factory, PNG_LEFT, 72);
-        self.pill_bmp_right = load_bitmap_from_memory(&base_rt, &self.wic_factory, PNG_RIGHT, 72);
-        self.pill_bmp_case = load_bitmap_from_memory(&base_rt, &self.wic_factory, PNG_CASE, 72);
         self.pill_rt = Some(rt);
         true
     }
@@ -394,22 +369,28 @@ impl UiApp {
             } else {
                 look.text_secondary
             };
-            if let Ok(text_brush) = rt.CreateSolidColorBrush(&to_d2d(text_col), None) {
-                let font_name = if self.settings.use_nothing_fonts {
-                    "Ndot 57"
-                } else {
-                    look.font.as_str()
-                };
-                let font_size = 13.0 * dpi_scale * look.text_scale();
-                let fmt = create_text_format(&self.dwrite_factory, font_name, font_size, false);
+            let detail_col = if look.theme.is_dark() {
+                Rgba::new(0.10, 0.10, 0.12, 0.90)
+            } else {
+                Rgba::new(0.94, 0.94, 0.96, 0.92)
+            };
+            if let (Ok(text_brush), Ok(detail_brush), Ok(accent_brush)) = (
+                rt.CreateSolidColorBrush(&to_d2d(text_col), None),
+                rt.CreateSolidColorBrush(&to_d2d(detail_col), None),
+                rt.CreateSolidColorBrush(&to_d2d(look.accent), None),
+            ) {
+                let font_size = 12.5 * dpi_scale * look.text_scale();
+                let fmt = create_text_format(&self.dwrite_factory, &look.font, font_size, true);
 
                 let mut cur_x = 8.0 * dpi_scale;
-                let icon_sz = 20.0 * dpi_scale;
+                let icon_sz = 18.0 * dpi_scale;
                 let icon_y = (h_f - icon_sz) / 2.0;
 
-                let draw_bud = |bmp: &Option<ID2D1Bitmap>, pct: Option<u8>, chg: bool, x: &mut f32| {
-                    if let Some(b) = bmp {
-                        draw_aspect_bitmap(&rt, b, *x, icon_y, icon_sz, icon_sz);
+                let draw_item = |kind: u8, pct: Option<u8>, chg: bool, x: &mut f32| {
+                    match kind {
+                        0 => draw_earbud_icon(&self.d2d_factory, &rt, *x, icon_y, icon_sz, icon_sz, false, &text_brush, &detail_brush),
+                        1 => draw_earbud_icon(&self.d2d_factory, &rt, *x, icon_y, icon_sz, icon_sz, true, &text_brush, &detail_brush),
+                        _ => draw_case_icon(&rt, *x, icon_y, icon_sz, icon_sz, &text_brush, &detail_brush, &accent_brush),
                     }
                     *x += icon_sz + 4.0 * dpi_scale;
                     let label = match pct {
@@ -435,13 +416,13 @@ impl UiApp {
                             windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
                         );
                     }
-                    *x += 40.0 * dpi_scale;
+                    *x += 42.0 * dpi_scale;
                 };
 
-                draw_bud(&self.pill_bmp_left, state.battery_left, state.charging_left, &mut cur_x);
-                draw_bud(&self.pill_bmp_right, state.battery_right, state.charging_right, &mut cur_x);
+                draw_item(0, state.battery_left, state.charging_left, &mut cur_x);
+                draw_item(1, state.battery_right, state.charging_right, &mut cur_x);
                 if self.settings.show_case_battery && state.battery_case.is_some() {
-                    draw_bud(&self.pill_bmp_case, state.battery_case, state.charging_case, &mut cur_x);
+                    draw_item(2, state.battery_case, state.charging_case, &mut cur_x);
                 }
             }
 
@@ -519,10 +500,6 @@ impl UiApp {
         let Ok(rt) = (unsafe { self.d2d_factory.CreateDCRenderTarget(&props) }) else {
             return false;
         };
-        let base_rt: ID2D1RenderTarget = rt.cast().unwrap();
-        self.flyout_bmp_left = load_bitmap_from_memory(&base_rt, &self.wic_factory, PNG_LEFT, 256);
-        self.flyout_bmp_right = load_bitmap_from_memory(&base_rt, &self.wic_factory, PNG_RIGHT, 256);
-        self.flyout_bmp_case = load_bitmap_from_memory(&base_rt, &self.wic_factory, PNG_CASE, 256);
         self.flyout_rt = Some(rt);
         true
     }
@@ -591,36 +568,19 @@ impl UiApp {
         let look = self.active_look();
         let txt_scale = look.text_scale();
         let layout = flyout_layout(width, height, s);
-        let is_ru = look.language.to_ascii_lowercase().starts_with("ru");
-
-        let (lbl_connected, lbl_offline, lbl_left, lbl_right, lbl_case, lbl_nc, lbl_anc, lbl_trans, lbl_off, lbl_sync) =
-            if is_ru {
-                (
-                    "Подключено",
-                    "Не подключено",
-                    "Левый",
-                    "Правый",
-                    "Кейс",
-                    "Шумоподавление",
-                    "Активное",
-                    "Прозрачность",
-                    "Выкл",
-                    "Обновить и подключиться",
-                )
-            } else {
-                (
-                    "Connected",
-                    "Offline",
-                    "Left",
-                    "Right",
-                    "Case",
-                    "Noise control",
-                    "ANC",
-                    "Transparent",
-                    "Off",
-                    "Reconnect & Sync",
-                )
-            };
+        let tr = strings_for(&look.language);
+        let (lbl_connected, lbl_offline, lbl_left, lbl_right, lbl_case, lbl_nc, lbl_anc, lbl_trans, lbl_off, lbl_sync) = (
+            tr.connected,
+            tr.offline,
+            tr.left,
+            tr.right,
+            tr.case,
+            tr.noise_control,
+            tr.anc,
+            tr.transparent,
+            tr.off,
+            tr.reconnect_sync,
+        );
 
         unsafe {
             rt.BeginDraw();
@@ -716,7 +676,8 @@ impl UiApp {
             }
 
             // Status pill badge on the right
-            let badge_w = if is_ru { 114.0 * s } else { 96.0 * s };
+            let status_txt = if state.connected { lbl_connected } else { lbl_offline };
+            let badge_w = ((status_txt.chars().count() as f32 * 6.8 + 30.0).clamp(92.0, 146.0)) * s;
             let badge_h = 24.0 * s;
             let badge_rc = D2D_RECT_F {
                 left: width - pad - badge_w,
@@ -760,21 +721,34 @@ impl UiApp {
             let card_h = 122.0 * s;
             let card_r = 8.0 * s; // radius::MEDIUM
 
+            let detail_col = if look.theme.is_dark() {
+                Rgba::new(0.11, 0.11, 0.13, 0.92)
+            } else {
+                Rgba::new(0.95, 0.95, 0.97, 0.95)
+            };
+            let Ok(detail_brush) = rt.CreateSolidColorBrush(&to_d2d(detail_col), None) else {
+                let _ = rt.EndDraw(None, None);
+                return;
+            };
+
             let cols = [
-                (lbl_left, &self.flyout_bmp_left, state.battery_left, state.charging_left),
-                (lbl_right, &self.flyout_bmp_right, state.battery_right, state.charging_right),
-                (lbl_case, &self.flyout_bmp_case, state.battery_case, state.charging_case),
+                (0u8, lbl_left, state.battery_left, state.charging_left),
+                (1u8, lbl_right, state.battery_right, state.charging_right),
+                (2u8, lbl_case, state.battery_case, state.charging_case),
             ];
 
-            for (idx, (lbl, bmp, pct, chg)) in cols.iter().enumerate() {
+            for (idx, (kind, lbl, pct, chg)) in cols.iter().enumerate() {
                 let x = pad + (card_w + card_gap) * (idx as f32);
                 let c_rc = D2D_RECT_F { left: x, top: card_y, right: x + card_w, bottom: card_y + card_h };
                 let c_rr = D2D1_ROUNDED_RECT { rect: c_rc, radiusX: card_r, radiusY: card_r };
                 rt.FillRoundedRectangle(&c_rr, &card_brush);
                 rt.DrawRoundedRectangle(&c_rr, &border_brush, 1.0, None);
 
-                if let Some(b) = bmp {
-                    draw_aspect_bitmap(&rt, b, x + 10.0 * s, card_y + 10.0 * s, card_w - 20.0 * s, 52.0 * s);
+                let icon_brush = if pct.is_some() { &text_brush } else { &muted_brush };
+                match kind {
+                    0 => draw_earbud_icon(&self.d2d_factory, &rt, x + (card_w - 44.0 * s) / 2.0, card_y + 12.0 * s, 44.0 * s, 48.0 * s, false, icon_brush, &detail_brush),
+                    1 => draw_earbud_icon(&self.d2d_factory, &rt, x + (card_w - 44.0 * s) / 2.0, card_y + 12.0 * s, 44.0 * s, 48.0 * s, true, icon_brush, &detail_brush),
+                    _ => draw_case_icon(&rt, x + (card_w - 44.0 * s) / 2.0, card_y + 12.0 * s, 44.0 * s, 48.0 * s, icon_brush, &detail_brush, &accent_brush),
                 }
 
                 if let Some(ref f) = fmt_label {
@@ -1015,18 +989,19 @@ impl UiApp {
             let _ = InsertMenuW(hmenu, pos, MF_BYPOSITION | MF_SEPARATOR, 0, PCWSTR::null());
         };
 
-        add_item(0, CMD_OPEN_FLYOUT as usize, "Open Controls Flyout", None);
-        add_item(1, CMD_SYNC as usize, "Reconnect && Sync", None);
+        let tr = strings_for(&self.active_look().language);
+        add_item(0, CMD_OPEN_FLYOUT as usize, tr.menu_open_flyout, None);
+        add_item(1, CMD_SYNC as usize, tr.menu_sync, None);
         add_sep(2);
-        add_item(3, CMD_POS_LEFT as usize, "Dock Position: Left", Some(self.settings.pill_position == PillPosition::Left));
-        add_item(4, CMD_POS_RIGHT as usize, "Dock Position: Right", Some(self.settings.pill_position == PillPosition::Right));
+        add_item(3, CMD_POS_LEFT as usize, tr.menu_pos_left, Some(self.settings.pill_position == PillPosition::Left));
+        add_item(4, CMD_POS_RIGHT as usize, tr.menu_pos_right, Some(self.settings.pill_position == PillPosition::Right));
         add_sep(5);
-        add_item(6, CMD_TOGGLE_CASE as usize, "Show Case Battery", Some(self.settings.show_case_battery));
-        add_item(7, CMD_TOGGLE_HIDE_OFFLINE as usize, "Hide When Disconnected", Some(self.settings.hide_when_disconnected));
-        add_item(8, CMD_TOGGLE_FOLLOW_LOOK as usize, "Follow RustyFiles Look", Some(self.settings.follow_rustyfiles_look));
-        add_item(9, CMD_TOGGLE_AUTOSTART as usize, "Start with Windows", Some(self.settings.autostart));
+        add_item(6, CMD_TOGGLE_CASE as usize, tr.menu_show_case, Some(self.settings.show_case_battery));
+        add_item(7, CMD_TOGGLE_HIDE_OFFLINE as usize, tr.menu_hide_offline, Some(self.settings.hide_when_disconnected));
+        add_item(8, CMD_TOGGLE_FOLLOW_LOOK as usize, tr.menu_follow_look, Some(self.settings.follow_rustyfiles_look));
+        add_item(9, CMD_TOGGLE_AUTOSTART as usize, tr.menu_autostart, Some(self.settings.autostart));
         add_sep(10);
-        add_item(11, CMD_QUIT as usize, "Quit", None);
+        add_item(11, CMD_QUIT as usize, tr.menu_quit, None);
 
         unsafe {
             let _ = SetForegroundWindow(self.pill_hwnd);
@@ -1096,13 +1071,7 @@ impl UiApp {
         self.bt.stop();
         self.look_watcher.stop();
 
-        self.pill_bmp_left = None;
-        self.pill_bmp_right = None;
-        self.pill_bmp_case = None;
         self.pill_rt = None;
-        self.flyout_bmp_left = None;
-        self.flyout_bmp_right = None;
-        self.flyout_bmp_case = None;
         self.flyout_rt = None;
 
         if !self.pill_dib.0.is_null() {
@@ -1129,11 +1098,6 @@ impl UiApp {
                 let _ = DeleteDC(self.flyout_dc);
             }
             self.flyout_dc = HDC::default();
-        }
-        for fh in self.font_handles.drain(..) {
-            unsafe {
-                let _ = RemoveFontMemResourceEx(fh);
-            }
         }
     }
 }
@@ -1244,84 +1208,180 @@ unsafe fn draw_text(
     }
 }
 
-unsafe fn draw_aspect_bitmap<T: std::ops::Deref<Target = ID2D1RenderTarget>>(
-    rt: &T,
-    bmp: &ID2D1Bitmap,
-    box_x: f32,
-    box_y: f32,
-    box_w: f32,
-    box_h: f32,
+/// Draws a seamless single-path Fluent-style stem-earbud silhouette (mirrored for Left vs Right).
+/// Uses one unified ID2D1PathGeometry so semi-transparent brushes never show overlapping seams.
+unsafe fn draw_earbud_icon(
+    factory: &ID2D1Factory,
+    rt: &ID2D1DCRenderTarget,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    is_right: bool,
+    body_brush: &ID2D1SolidColorBrush,
+    detail_brush: &ID2D1SolidColorBrush,
 ) {
-    let sz = unsafe { bmp.GetSize() };
-    if sz.width <= 0.0 || sz.height <= 0.0 {
-        return;
-    }
-    let scale = (box_w / sz.width).min(box_h / sz.height);
-    let dw = sz.width * scale;
-    let dh = sz.height * scale;
-    let dx = box_x + (box_w - dw) / 2.0;
-    let dy = box_y + (box_h - dh) / 2.0;
-    let dst = D2D_RECT_F {
-        left: dx,
-        top: dy,
-        right: dx + dw,
-        bottom: dy + dh,
+    let sz = w.min(h);
+    let ox = x + (w - sz) / 2.0;
+    let oy = y + (h - sz) / 2.0;
+
+    // Map normalized [0..1]x[0..1] coordinates (designed for Left earbud, mirrored for Right)
+    let pt = |nx: f32, ny: f32| -> D2D_POINT_2F {
+        let mx = if is_right { 1.0 - nx } else { nx };
+        D2D_POINT_2F {
+            x: ox + mx * sz,
+            y: oy + ny * sz,
+        }
     };
+
+    let Ok(path) = (unsafe { factory.CreatePathGeometry() }) else {
+        return;
+    };
+    let Ok(sink) = (unsafe { path.Open() }) else {
+        return;
+    };
+
     unsafe {
-        rt.DrawBitmap(bmp, Some(&dst), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+        // Single closed ergonomic earbud silhouette:
+        // Start at top crown of acoustic head -> outer curve -> stem -> rounded tip -> inner curve -> nozzle -> top crown
+        sink.BeginFigure(pt(0.50, 0.10), D2D1_FIGURE_BEGIN_FILLED);
+        // Top-right crown down to outer shoulder of stem
+        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+            point1: pt(0.68, 0.10),
+            point2: pt(0.75, 0.21),
+            point3: pt(0.73, 0.36),
+        });
+        // Outer edge of stem down to bottom-right of stem
+        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+            point1: pt(0.72, 0.50),
+            point2: pt(0.70, 0.72),
+            point3: pt(0.69, 0.84),
+        });
+        // Rounded bottom cap of stem
+        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+            point1: pt(0.685, 0.91),
+            point2: pt(0.545, 0.91),
+            point3: pt(0.54, 0.84),
+        });
+        // Inner edge of stem rising to underside of head
+        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+            point1: pt(0.535, 0.72),
+            point2: pt(0.53, 0.56),
+            point3: pt(0.51, 0.49),
+        });
+        // Smooth transition under acoustic bulb toward inner ear-tip
+        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+            point1: pt(0.42, 0.50),
+            point2: pt(0.30, 0.46),
+            point3: pt(0.24, 0.38),
+        });
+        // Rounded inner ear-tip / nozzle
+        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+            point1: pt(0.18, 0.31),
+            point2: pt(0.20, 0.20),
+            point3: pt(0.29, 0.16),
+        });
+        // Upper bridge back to top crown
+        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+            point1: pt(0.36, 0.12),
+            point2: pt(0.42, 0.10),
+            point3: pt(0.50, 0.10),
+        });
+        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+        let _ = sink.Close();
+
+        rt.FillGeometry(&path, body_brush, None);
+
+        // Single clean acoustic vent pill inside head (no overlap with contour)
+        let vent_cx = if is_right { ox + 0.54 * sz } else { ox + 0.46 * sz };
+        let vent_cy = oy + 0.29 * sz;
+        let vent_rx = (sz * 0.055).max(1.1);
+        let vent_ry = (sz * 0.085).max(1.5);
+        rt.FillEllipse(
+            &D2D1_ELLIPSE {
+                point: D2D_POINT_2F { x: vent_cx, y: vent_cy },
+                radiusX: vent_rx,
+                radiusY: vent_ry,
+            },
+            detail_brush,
+        );
     }
 }
 
-fn load_bitmap_from_memory(
-    rt: &ID2D1RenderTarget,
-    wic: &IWICImagingFactory,
-    bytes: &[u8],
-    max_dim: u32,
-) -> Option<ID2D1Bitmap> {
+/// Draws a clean Fluent-style rounded-square charging case icon with lid seam and status LED.
+unsafe fn draw_case_icon(
+    rt: &ID2D1DCRenderTarget,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    body_brush: &ID2D1SolidColorBrush,
+    detail_brush: &ID2D1SolidColorBrush,
+    accent_brush: &ID2D1SolidColorBrush,
+) {
+    let sz = w.min(h);
+    let pad = sz * 0.13;
+    let cw = sz - pad * 2.0;
+    let ch = sz - pad * 2.0;
+    let cx = x + (w - cw) / 2.0;
+    let cy = y + (h - ch) / 2.0;
+    let r = cw * 0.26;
+
+    let outer_rr = D2D1_ROUNDED_RECT {
+        rect: D2D_RECT_F {
+            left: cx,
+            top: cy,
+            right: cx + cw,
+            bottom: cy + ch,
+        },
+        radiusX: r,
+        radiusY: r,
+    };
+
+    let seam_y = cy + ch * 0.36;
+    let seam_h = (sz * 0.05).max(1.2);
+    let notch_w = cw * 0.28;
+    let notch_h = (sz * 0.075).max(1.8);
+    let led_r = (sz * 0.06).max(1.3);
+
     unsafe {
-        let stream = wic.CreateStream().ok()?;
-        stream.InitializeFromMemory(bytes).ok()?;
-        let decoder = wic
-            .CreateDecoderFromStream(&stream, null_mut(), WICDecodeMetadataCacheOnLoad)
-            .ok()?;
-        let frame = decoder.GetFrame(0).ok()?;
-        let mut orig_w = 0u32;
-        let mut orig_h = 0u32;
-        frame.GetSize(&mut orig_w, &mut orig_h).ok()?;
-
-        let converter = wic.CreateFormatConverter().ok()?;
-        if max_dim > 0 && (orig_w > max_dim || orig_h > max_dim) {
-            let scale = max_dim as f32 / orig_w.max(orig_h) as f32;
-            let tw = ((orig_w as f32 * scale).round() as u32).max(1);
-            let th = ((orig_h as f32 * scale).round() as u32).max(1);
-            let scaler = wic.CreateBitmapScaler().ok()?;
-            scaler
-                .Initialize(&frame, tw, th, WICBitmapInterpolationModeFant)
-                .ok()?;
-            converter
-                .Initialize(
-                    &scaler,
-                    &GUID_WICPixelFormat32bppPBGRA,
-                    WICBitmapDitherTypeNone,
-                    None,
-                    0.0,
-                    WICBitmapPaletteTypeCustom,
-                )
-                .ok()?;
-        } else {
-            converter
-                .Initialize(
-                    &frame,
-                    &GUID_WICPixelFormat32bppPBGRA,
-                    WICBitmapDitherTypeNone,
-                    None,
-                    0.0,
-                    WICBitmapPaletteTypeCustom,
-                )
-                .ok()?;
-        }
-
-        rt.CreateBitmapFromWicBitmap(&converter, None).ok()
+        rt.FillRoundedRectangle(&outer_rr, body_brush);
+        // Clean lid seam
+        rt.FillRectangle(
+            &D2D_RECT_F {
+                left: cx,
+                top: seam_y,
+                right: cx + cw,
+                bottom: seam_y + seam_h,
+            },
+            detail_brush,
+        );
+        // Subtle center thumb-notch along seam
+        rt.FillRoundedRectangle(
+            &D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: cx + (cw - notch_w) / 2.0,
+                    top: seam_y - (notch_h - seam_h) / 2.0,
+                    right: cx + (cw + notch_w) / 2.0,
+                    bottom: seam_y + seam_h + (notch_h - seam_h) / 2.0,
+                },
+                radiusX: notch_h / 2.0,
+                radiusY: notch_h / 2.0,
+            },
+            detail_brush,
+        );
+        // Status LED indicator
+        rt.FillEllipse(
+            &D2D1_ELLIPSE {
+                point: D2D_POINT_2F {
+                    x: cx + cw * 0.5,
+                    y: cy + ch * 0.69,
+                },
+                radiusX: led_r,
+                radiusY: led_r,
+            },
+            accent_brush,
+        );
     }
 }
 
@@ -1330,29 +1390,10 @@ pub fn run(initial_theme: ThemeKind, initial_lang: Option<String>) {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
 
-    let mut font_handles = Vec::new();
-    for font_bytes in [FONT_NDOT, FONT_NTYPE] {
-        let mut count = 0u32;
-        let h = unsafe {
-            AddFontMemResourceEx(
-                font_bytes.as_ptr() as *const c_void,
-                font_bytes.len() as u32,
-                None,
-                &mut count,
-            )
-        };
-        if !h.0.is_null() {
-            font_handles.push(h);
-        }
-    }
-
     let d2d_factory: ID2D1Factory =
         unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None).expect("D2D1") };
     let dwrite_factory: IDWriteFactory =
         unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).expect("DWrite") };
-    let wic_factory: IWICImagingFactory = unsafe {
-        CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).expect("WIC")
-    };
 
     let hinst: HMODULE = unsafe { GetModuleHandleW(None).unwrap_or_default() };
 
@@ -1470,29 +1511,21 @@ pub fn run(initial_theme: ThemeKind, initial_lang: Option<String>) {
         taskbar_created_msg,
         d2d_factory,
         dwrite_factory,
-        wic_factory,
         pill_rt: None,
         pill_dc: HDC::default(),
         pill_dib: HBITMAP::default(),
         pill_bits: null_mut(),
         pill_dib_w: 0,
         pill_dib_h: 0,
-        pill_bmp_left: None,
-        pill_bmp_right: None,
-        pill_bmp_case: None,
         flyout_rt: None,
         flyout_dc: HDC::default(),
         flyout_dib: HBITMAP::default(),
         flyout_dib_w: 0,
         flyout_dib_h: 0,
-        flyout_bmp_left: None,
-        flyout_bmp_right: None,
-        flyout_bmp_case: None,
         last_placement: None,
         pill_hovered: false,
         flyout_hovered_btn: 0,
         flyout_pressed_btn: 0,
-        font_handles,
     };
 
     app.apply_flyout_backdrop();

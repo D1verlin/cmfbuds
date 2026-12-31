@@ -2,6 +2,7 @@
 
 mod bluetooth;
 mod dock;
+mod i18n;
 mod look;
 mod settings;
 mod ui;

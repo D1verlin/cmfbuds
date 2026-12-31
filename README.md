@@ -7,10 +7,10 @@ A native Rust + Win32 battery widget and Active Noise Cancellation (ANC) control
 ## Features
 
 - **RustyFiles Dock integration**: Detects RustyFiles Dock islands and unified bar, aligns inline on the left or right, follows dock auto-hide and resize via a scoped `SetWinEventHook`, and hides during fullscreen apps. Falls back to the Windows taskbar when the Dock is not running.
-- **Live `look.json` following**: Follows RustyFiles' theme (`light`, `dark`, `black`), colors, accent, font, text scaling (`text_percent`), and interface language (`en`, `ru-RU`) in real time.
+- **Live `look.json` following**: Follows RustyFiles' theme (`light`, `dark`, `black`), colors, accent, font, text scaling (`text_percent`), and interface language (19 languages: EN, RU, TR, UK, DE, FR, ES, PT, IT, PL, NL, ZH-Hans, ZH-Hant, JA, KO, AR, HI, ID, VI) in real time.
 - **Battery monitoring**: Live Left, Right, and Charging Case battery levels with charging indicators (`⚡`) over local Bluetooth Classic RFCOMM (channel 15).
 - **ANC control**: Switch between **ANC**, **Transparent**, and **Off** directly from the RustyFiles-styled Control Flyout.
-- **Single-instance & lightweight**: Pure Rust + Win32/Direct2D/DirectWrite (~4 MB single executable, zero external runtime, 0% idle CPU).
+- **Single-instance & lightweight**: Pure Rust + Win32/Direct2D/DirectWrite (~600 KB single executable with procedural Direct2D vector icons, zero third-party assets, 0% idle CPU).
 
 ## Privacy & Network
 

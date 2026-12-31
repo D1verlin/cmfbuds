@@ -1,6 +1,6 @@
 [package]
 name = "cmfbuds"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "CMF Buds Pro 2 / Nothing Ear battery widget and ANC controller for RustyFiles Dock"
 license = "MIT"

@@ -149,12 +149,17 @@ fn window_exe_name(pid: u32) -> Option<String> {
     full.rsplit(['\\', '/']).next().map(|s| s.to_ascii_lowercase())
 }
 
-fn enumerate_rustyfiles_islands(target_mon: HMONITOR, mon_rc: &RECT) -> (Vec<RfIsland>, u32) {
+fn rects_overlap(a: &RECT, b: &RECT) -> bool {
+    a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+}
+
+fn enumerate_rustyfiles_islands(target_mon: HMONITOR, mon_rc: &RECT) -> (Vec<RfIsland>, Vec<RECT>, u32) {
     struct Ctx {
         target_mon: HMONITOR,
         mon_rc: RECT,
         pid_cache: HashMap<u32, bool>,
         islands: Vec<RfIsland>,
+        popups: Vec<RECT>,
         dock_pid: u32,
     }
 
@@ -228,6 +233,20 @@ fn enumerate_rustyfiles_islands(target_mon: HMONITOR, mon_rc: &RECT) -> (Vec<RfI
             let owner = unsafe { GetWindow(hwnd, GW_OWNER).unwrap_or_default() };
             let is_island = (ex & WS_EX_NOACTIVATE.0) != 0 && owner.0.is_null() && has_rgn && nc_ok && nc_enabled == 0;
             if !is_island {
+                // Track visible topmost rustyfiles popups (Start menu, Search, Control Centre, etc.)
+                if unsafe { IsWindowVisible(hwnd).as_bool() } {
+                    let hmon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+                    if hmon == ctx.target_mon {
+                        let mut prc = RECT::default();
+                        if unsafe { GetWindowRect(hwnd, &mut prc).is_ok() } {
+                            let pw = prc.right - prc.left;
+                            let ph = prc.bottom - prc.top;
+                            if pw > 120 && ph > 180 {
+                                ctx.popups.push(prc);
+                            }
+                        }
+                    }
+                }
                 return BOOL(1);
             }
         }
@@ -255,6 +274,9 @@ fn enumerate_rustyfiles_islands(target_mon: HMONITOR, mon_rc: &RECT) -> (Vec<RfI
         let near_left = glass.right <= mon.left + 220 && gw <= 180;
         let near_right = glass.left >= mon.right - 220 && gw <= 180;
         if !(near_bottom || near_top || near_left || near_right) {
+            if unsafe { IsWindowVisible(hwnd).as_bool() } && gw > 120 && gh > 180 {
+                ctx.popups.push(glass);
+            }
             return BOOL(1);
         }
 
@@ -277,6 +299,7 @@ fn enumerate_rustyfiles_islands(target_mon: HMONITOR, mon_rc: &RECT) -> (Vec<RfI
         mon_rc: *mon_rc,
         pid_cache: HashMap::new(),
         islands: Vec::new(),
+        popups: Vec::new(),
         dock_pid: 0,
     };
 
@@ -284,7 +307,7 @@ fn enumerate_rustyfiles_islands(target_mon: HMONITOR, mon_rc: &RECT) -> (Vec<RfI
         let _ = EnumWindows(Some(cb), LPARAM(&mut ctx as *mut Ctx as isize));
     }
 
-    (ctx.islands, ctx.dock_pid)
+    (ctx.islands, ctx.popups, ctx.dock_pid)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -299,7 +322,7 @@ fn compute_rustyfiles_dock_placement(
     own_hwnds: &[HWND],
 ) -> Option<DockPlacement> {
     let mon_rc = mi.rcMonitor;
-    let (islands, dock_pid) = enumerate_rustyfiles_islands(mon, &mon_rc);
+    let (islands, popups, dock_pid) = enumerate_rustyfiles_islands(mon, &mon_rc);
     if islands.is_empty() || dock_pid == 0 {
         return None;
     }
@@ -372,18 +395,20 @@ fn compute_rustyfiles_dock_placement(
         .filter(|w| w.glass.right >= mon_rc.right - scale_px(80, dpi) && (w.glass.right - w.glass.left) < (mon_w * 60) / 100)
         .max_by_key(|w| w.glass.right);
 
-    let middle_island = active_list
+    // Bounding span of ALL interior islands (handles centered Start + centered apps cleanly)
+    let interior_span: Option<(i32, i32)> = active_list
         .iter()
-        .copied()
-        .find(|w| {
+        .filter(|w| {
             left_island.is_none_or(|l| l.hwnd != w.hwnd)
                 && right_island.is_none_or(|r| r.hwnd != w.hwnd)
-        });
+        })
+        .map(|w| (w.glass.left, w.glass.right))
+        .reduce(|(lo, hi), (l, r)| (lo.min(l), hi.max(r)));
 
     // Vertical band aligns with side islands (48px) if present, else any island
     let band_ref = left_island
         .or(right_island)
-        .or(middle_island)
+        .or_else(|| active_list.first().copied())
         .unwrap_or(active_list[0])
         .glass;
 
@@ -394,43 +419,40 @@ fn compute_rustyfiles_dock_placement(
 
             let x = match position {
                 PillPosition::Left => {
-                    if let Some(left) = left_island {
-                        let candidate = left.glass.right + gap + off_x;
-                        if let Some(mid) = middle_island {
-                            if candidate + pill_w <= mid.glass.left - gap {
-                                candidate
-                            } else if let Some(right) = right_island {
-                                (right.glass.left - pill_w - gap).max(mid.glass.right + gap)
-                            } else {
-                                candidate
-                            }
-                        } else {
-                            candidate
-                        }
-                    } else if let Some(mid) = middle_island {
-                        (mid.glass.left - pill_w - gap - off_x).max(mon_rc.left + gap)
+                    let base = if let Some(left) = left_island {
+                        left.glass.right + gap + off_x
                     } else {
-                        mon_rc.left + gap + off_x
+                        // Centered Start layout: left edge of Dock is free (like Win11 Widgets)
+                        mon_rc.left + scale_px(12, dpi) + off_x
+                    };
+                    if let Some((mid_l, mid_r)) = interior_span {
+                        if base + pill_w <= mid_l - gap {
+                            base
+                        } else if let Some(right) = right_island {
+                            (right.glass.left - pill_w - gap).max(mid_r + gap)
+                        } else {
+                            base
+                        }
+                    } else {
+                        base
                     }
                 }
                 PillPosition::Right => {
-                    if let Some(right) = right_island {
-                        let candidate = right.glass.left - pill_w - gap - off_x;
-                        if let Some(mid) = middle_island {
-                            if candidate >= mid.glass.right + gap {
-                                candidate
-                            } else if let Some(left) = left_island {
-                                left.glass.right + gap
-                            } else {
-                                candidate
-                            }
-                        } else {
-                            candidate
-                        }
-                    } else if let Some(mid) = middle_island {
-                        (mid.glass.right + gap + off_x).min(mon_rc.right - pill_w - gap)
+                    let base = if let Some(right) = right_island {
+                        right.glass.left - pill_w - gap - off_x
                     } else {
-                        mon_rc.right - pill_w - gap - off_x
+                        mon_rc.right - pill_w - scale_px(12, dpi) - off_x
+                    };
+                    if let Some((_mid_l, mid_r)) = interior_span {
+                        if base >= mid_r + gap {
+                            base
+                        } else if let Some(left) = left_island {
+                            left.glass.right + gap
+                        } else {
+                            mon_rc.left + scale_px(12, dpi)
+                        }
+                    } else {
+                        base
                     }
                 }
             };
@@ -458,6 +480,14 @@ fn compute_rustyfiles_dock_placement(
         }
     };
 
+    let pill_rc = RECT {
+        left: x,
+        top: y,
+        right: x + pill_w,
+        bottom: y + pill_h,
+    };
+    let covered_by_popup = popups.iter().any(|p| rects_overlap(&pill_rc, p));
+
     Some(DockPlacement {
         x,
         y,
@@ -468,7 +498,7 @@ fn compute_rustyfiles_dock_placement(
         is_rustyfiles_dock: true,
         has_backdrop,
         dock_pid,
-        visible: true,
+        visible: !covered_by_popup,
         work_rect: mi.rcWork,
     })
 }

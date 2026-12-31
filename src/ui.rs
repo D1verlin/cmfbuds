@@ -146,7 +146,7 @@ impl UiApp {
     fn pill_logical_size(&self) -> (i32, i32) {
         let st = self.bt.snapshot();
         let show_case = self.settings.show_case_battery && st.battery_case.is_some();
-        let w = if show_case { 194 } else { 138 };
+        let w = if show_case { 206 } else { 142 };
         (w, 34)
     }
 

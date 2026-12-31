@@ -2,7 +2,8 @@
 
 A native Rust + Win32 battery widget and Active Noise Cancellation (ANC) controller for **CMF Buds Pro 2** (and compatible Nothing Ear devices), designed for the **RustyFiles Dock** (with automatic fallback to the Windows 11 taskbar).
 
-![CMF Buds Flyout](docs/flyout.png)
+![CMF Buds Dark](docs/flyout-dark.png)
+![CMF Buds Light](docs/flyout-light.png)
 
 ## Features
 

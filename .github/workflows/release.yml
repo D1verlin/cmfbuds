@@ -80,4 +80,4 @@ jobs:
           $zips = Get-ChildItem -LiteralPath dist -Filter "*.zip" | ForEach-Object { $_.FullName }
           $lines = Get-ChildItem -LiteralPath dist -Filter "meta-*.txt" | Sort-Object Name | ForEach-Object { Get-Content -LiteralPath $_.FullName }
           $notes = "Built in GitHub Actions.`n`n" + ($lines -join "`n")
-          gh release create $tag @zips --title "CMF Buds $tag" --notes $notes
+          gh release create $tag @zips --repo $env:GITHUB_REPOSITORY --title "CMF Buds $tag" --notes $notes

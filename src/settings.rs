@@ -26,6 +26,16 @@ impl Default for PillPosition {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BackdropMode {
+    #[default]
+    Auto,
+    Solid,
+    Blur,
+    Glass,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -35,9 +45,13 @@ pub struct AppSettings {
     pub hide_when_disconnected: bool,
     pub show_case_battery: bool,
     pub follow_rustyfiles_look: bool,
+    pub backdrop_mode: BackdropMode,
     pub device_mac: String,
     pub poll_interval_sec: u64,
     pub autostart: bool,
+    pub anc_hotkey_enabled: bool,
+    pub anc_hotkey: String,
+    pub last_anc_level: u8,
 }
 
 impl Default for AppSettings {
@@ -49,9 +63,13 @@ impl Default for AppSettings {
             hide_when_disconnected: false,
             show_case_battery: true,
             follow_rustyfiles_look: true,
+            backdrop_mode: BackdropMode::Auto,
             device_mac: "auto".to_string(),
             poll_interval_sec: 30,
             autostart: false,
+            anc_hotkey_enabled: false,
+            anc_hotkey: "Ctrl+Alt+A".to_string(),
+            last_anc_level: 0x01,
         }
     }
 }
@@ -92,6 +110,20 @@ impl AppSettings {
     }
 }
 
+/// Resolves the best executable path for autostart.
+/// When installed by RustyFiles (`...\cmfbuds\<ver>\cmfbuds.exe`), prefers the
+/// update-safe `...\cmfbuds\current\cmfbuds.exe` junction if present.
+fn autostart_exe_path() -> Option<PathBuf> {
+    let exe = env::current_exe().ok()?;
+    if let (Some(name), Some(addon_dir)) = (exe.file_name(), exe.parent().and_then(|p| p.parent())) {
+        let current = addon_dir.join("current").join(name);
+        if current.is_file() {
+            return Some(current);
+        }
+    }
+    Some(exe)
+}
+
 pub fn set_autostart(enabled: bool) {
     let subkey: Vec<u16> = format!("{RUN_SUBKEY}\0").encode_utf16().collect();
     let val_name: Vec<u16> = format!("{RUN_VALUE_NAME}\0").encode_utf16().collect();
@@ -111,7 +143,7 @@ pub fn set_autostart(enabled: bool) {
     }
 
     if enabled {
-        if let Ok(exe) = env::current_exe() {
+        if let Some(exe) = autostart_exe_path() {
             let cmd = format!("\"{}\"", exe.display());
             let wide: Vec<u16> = cmd.encode_utf16().chain(std::iter::once(0)).collect();
             let bytes = unsafe {
@@ -142,4 +174,90 @@ pub fn set_autostart(enabled: bool) {
 /// while preserving user settings in %APPDATA%\cmfbuds.
 pub fn cleanup_on_uninstall() {
     set_autostart(false);
+}
+
+/// Parses a human-readable hotkey string such as `"Ctrl+Alt+A"` into Win32
+/// `(MOD_* bitflags, VK_* code)` suitable for `RegisterHotKey`.
+pub fn parse_hotkey(spec: &str) -> Option<(u32, u32)> {
+    const MOD_ALT: u32 = 0x0001;
+    const MOD_CONTROL: u32 = 0x0002;
+    const MOD_SHIFT: u32 = 0x0004;
+    const MOD_WIN: u32 = 0x0008;
+    const MOD_NOREPEAT: u32 = 0x4000;
+
+    let mut mods = MOD_NOREPEAT;
+    let mut vk: Option<u32> = None;
+
+    for raw in spec.split('+') {
+        let tok = raw.trim().to_ascii_uppercase();
+        if tok.is_empty() {
+            continue;
+        }
+        match tok.as_str() {
+            "CTRL" | "CONTROL" => mods |= MOD_CONTROL,
+            "ALT" => mods |= MOD_ALT,
+            "SHIFT" => mods |= MOD_SHIFT,
+            "WIN" | "SUPER" => mods |= MOD_WIN,
+            s if s.len() == 1 => {
+                let b = s.as_bytes()[0];
+                if b.is_ascii_uppercase() || b.is_ascii_digit() {
+                    vk = Some(b as u32);
+                } else {
+                    return None;
+                }
+            }
+            s if s.starts_with('F') => {
+                let n: u32 = s[1..].parse().ok()?;
+                if (1..=12).contains(&n) {
+                    vk = Some(0x70 + (n - 1));
+                } else {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+
+    let key = vk?;
+    if (mods & !MOD_NOREPEAT) == 0 {
+        return None;
+    }
+    Some((mods, key))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_valid_hotkeys() {
+        let (mods, vk) = parse_hotkey("Ctrl+Alt+A").unwrap();
+        assert_eq!(mods, 0x4000 | 0x0002 | 0x0001);
+        assert_eq!(vk, b'A' as u32);
+
+        let (mods2, vk2) = parse_hotkey("Shift+Win+F8").unwrap();
+        assert_eq!(mods2, 0x4000 | 0x0004 | 0x0008);
+        assert_eq!(vk2, 0x77);
+    }
+
+    #[test]
+    fn rejects_invalid_hotkeys() {
+        assert_eq!(parse_hotkey("A"), None); // no modifier
+        assert_eq!(parse_hotkey("Ctrl+"), None);
+        assert_eq!(parse_hotkey(""), None);
+    }
+
+    #[test]
+    fn backward_compatible_toml_deserialize() {
+        let old = r#"
+pill_position = "right"
+autostart = true
+"#;
+        let parsed: AppSettings = toml::from_str(old).unwrap();
+        assert_eq!(parsed.pill_position, PillPosition::Right);
+        assert!(parsed.autostart);
+        assert!(!parsed.anc_hotkey_enabled);
+        assert_eq!(parsed.anc_hotkey, "Ctrl+Alt+A");
+        assert_eq!(parsed.last_anc_level, 0x01);
+    }
 }

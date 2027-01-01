@@ -364,20 +364,23 @@ fn compute_rustyfiles_dock_placement(
         &non_backdrop
     };
 
-    // Determine dominant edge
-    let first = active_list[0].glass;
-    let edge = if first.bottom <= mon_rc.top + scale_px(180, dpi) {
-        DockEdge::Top
-    } else if first.right <= mon_rc.left + scale_px(180, dpi)
-        && (first.bottom - first.top) > (first.right - first.left)
-    {
+    // Determine dominant edge using bounding box of all active islands
+    let (u_l, u_t, u_r, u_b) = active_list
+        .iter()
+        .map(|w| (w.glass.left, w.glass.top, w.glass.right, w.glass.bottom))
+        .reduce(|(l1, t1, r1, b1), (l2, t2, r2, b2)| (l1.min(l2), t1.min(t2), r1.max(r2), b1.max(b2)))
+        .unwrap_or((mon_rc.left, mon_rc.bottom - 48, mon_rc.right, mon_rc.bottom));
+
+    let edge = if (u_r - u_l) >= (u_b - u_t) {
+        if u_b <= mon_rc.top + scale_px(220, dpi) {
+            DockEdge::Top
+        } else {
+            DockEdge::Bottom
+        }
+    } else if u_r <= mon_rc.left + scale_px(220, dpi) {
         DockEdge::Left
-    } else if first.left >= mon_rc.right - scale_px(180, dpi)
-        && (first.bottom - first.top) > (first.right - first.left)
-    {
-        DockEdge::Right
     } else {
-        DockEdge::Bottom
+        DockEdge::Right
     };
 
     let mon_w = mon_rc.right - mon_rc.left;
@@ -463,19 +466,21 @@ fn compute_rustyfiles_dock_placement(
             )
         }
         DockEdge::Left => {
-            let x = band_ref.right + gap + off_x;
+            let x = (u_r + gap + off_x).clamp(mon_rc.left + 4, mon_rc.right - pill_w - 4);
             let y = match position {
-                PillPosition::Left => mon_rc.top + gap + off_y,
-                PillPosition::Right => mon_rc.bottom - pill_h - gap + off_y,
-            };
+                PillPosition::Left => mon_rc.top + scale_px(12, dpi) + off_y,
+                PillPosition::Right => mon_rc.bottom - pill_h - scale_px(12, dpi) + off_y,
+            }
+            .clamp(mon_rc.top + 4, mon_rc.bottom - pill_h - 4);
             (x, y)
         }
         DockEdge::Right => {
-            let x = band_ref.left - pill_w - gap - off_x;
+            let x = (u_l - pill_w - gap - off_x).clamp(mon_rc.left + 4, mon_rc.right - pill_w - 4);
             let y = match position {
-                PillPosition::Left => mon_rc.top + gap + off_y,
-                PillPosition::Right => mon_rc.bottom - pill_h - gap + off_y,
-            };
+                PillPosition::Left => mon_rc.top + scale_px(12, dpi) + off_y,
+                PillPosition::Right => mon_rc.bottom - pill_h - scale_px(12, dpi) + off_y,
+            }
+            .clamp(mon_rc.top + 4, mon_rc.bottom - pill_h - 4);
             (x, y)
         }
     };
@@ -574,23 +579,48 @@ fn compute_explorer_taskbar_placement(
         let _ = EnumChildWindows(taskbar, Some(child_cb), LPARAM(&mut scan as *mut WidgetScan as isize));
     }
 
+    let tb_w = tb_rc.right - tb_rc.left;
     let tb_h = (tb_rc.bottom - tb_rc.top).max(scale_px(48, dpi));
     let off_x = scale_px(offset_x, dpi);
     let off_y = scale_px(offset_y, dpi);
 
-    let x = match position {
-        PillPosition::Left => {
-            if scan.widgets_right > tb_rc.left + scale_px(50, dpi) {
-                scan.widgets_right + scale_px(8, dpi) + off_x
-            } else {
-                tb_rc.left + scale_px(16, dpi) + off_x
-            }
+    let edge = if tb_w >= tb_h {
+        if tb_rc.bottom <= mi.rcMonitor.top + scale_px(200, dpi) {
+            DockEdge::Top
+        } else {
+            DockEdge::Bottom
         }
-        PillPosition::Right => tb_rc.right - pill_w - scale_px(240, dpi) - off_x,
-    }
-    .clamp(tb_rc.left + 4, tb_rc.right - pill_w - 4);
+    } else if tb_rc.right <= mi.rcMonitor.left + scale_px(200, dpi) {
+        DockEdge::Left
+    } else {
+        DockEdge::Right
+    };
 
-    let y = tb_rc.top + (tb_h - pill_h) / 2 + off_y;
+    let (x, y) = match edge {
+        DockEdge::Bottom | DockEdge::Top => {
+            let x = match position {
+                PillPosition::Left => {
+                    if scan.widgets_right > tb_rc.left + scale_px(50, dpi) {
+                        scan.widgets_right + scale_px(8, dpi) + off_x
+                    } else {
+                        tb_rc.left + scale_px(16, dpi) + off_x
+                    }
+                }
+                PillPosition::Right => tb_rc.right - pill_w - scale_px(240, dpi) - off_x,
+            }
+            .clamp(tb_rc.left + 4, tb_rc.right - pill_w - 4);
+            let y = tb_rc.top + (tb_h - pill_h) / 2 + off_y;
+            (x, y)
+        }
+        DockEdge::Left => (
+            (tb_rc.right + scale_px(8, dpi) + off_x).clamp(mi.rcMonitor.left + 4, mi.rcMonitor.right - pill_w - 4),
+            (mi.rcMonitor.bottom - pill_h - scale_px(12, dpi) + off_y).clamp(mi.rcMonitor.top + 4, mi.rcMonitor.bottom - pill_h - 4),
+        ),
+        DockEdge::Right => (
+            (tb_rc.left - pill_w - scale_px(8, dpi) - off_x).clamp(mi.rcMonitor.left + 4, mi.rcMonitor.right - pill_w - 4),
+            (mi.rcMonitor.bottom - pill_h - scale_px(12, dpi) + off_y).clamp(mi.rcMonitor.top + 4, mi.rcMonitor.bottom - pill_h - 4),
+        ),
+    };
 
     Some(DockPlacement {
         x,
@@ -598,7 +628,7 @@ fn compute_explorer_taskbar_placement(
         width: pill_w,
         height: pill_h,
         dpi,
-        edge: DockEdge::Bottom,
+        edge,
         is_rustyfiles_dock: false,
         has_backdrop: true,
         dock_pid: 0,

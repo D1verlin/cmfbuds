@@ -110,6 +110,10 @@ pub struct LookSnapshot {
     pub font: String,
     pub text_percent: f32,
     pub material: MaterialKind,
+    pub glass_frost: f32,
+    pub glass_tint: f32,
+    pub glass_refraction: f32,
+    pub glass_saturation: f32,
     pub glass_surface: f32,
     pub window: Rgba,
     pub content: Rgba,
@@ -136,6 +140,10 @@ impl LookSnapshot {
                 font: "Segoe UI Variable Text".to_string(),
                 text_percent: 100.0,
                 material: MaterialKind::Acrylic,
+                glass_frost: 52.0,
+                glass_tint: 50.0,
+                glass_refraction: 67.0,
+                glass_saturation: 62.0,
                 glass_surface: 50.0,
                 window: Rgba::new(0.96, 0.96, 0.97, 0.72),
                 content: Rgba::new(0.98, 0.98, 0.99, 0.78),
@@ -158,6 +166,10 @@ impl LookSnapshot {
                 font: "Segoe UI Variable Text".to_string(),
                 text_percent: 100.0,
                 material: MaterialKind::Solid,
+                glass_frost: 52.0,
+                glass_tint: 50.0,
+                glass_refraction: 67.0,
+                glass_saturation: 62.0,
                 glass_surface: 50.0,
                 window: Rgba::new(0.0, 0.0, 0.0, 1.0),
                 content: Rgba::new(0.04, 0.04, 0.05, 1.0),
@@ -180,6 +192,10 @@ impl LookSnapshot {
                 font: "Segoe UI Variable Text".to_string(),
                 text_percent: 100.0,
                 material: MaterialKind::Acrylic,
+                glass_frost: 52.0,
+                glass_tint: 50.0,
+                glass_refraction: 67.0,
+                glass_saturation: 62.0,
                 glass_surface: 50.0,
                 window: Rgba::new(0.125, 0.125, 0.125, 0.40),
                 content: Rgba::new(0.078, 0.078, 0.078, 0.45),
@@ -205,7 +221,6 @@ impl LookSnapshot {
 }
 
 /// Linear interpolation of RustyFiles' glass surface washes (docs/addons/look.md).
-#[cfg(test)]
 pub fn glass_washes(surface: f32, is_dark: bool) -> (f32, f32) {
     let s = surface.clamp(0.0, 100.0);
     let (mid_w, mid_c, hi_w, hi_c) = if is_dark {
@@ -247,6 +262,14 @@ struct RawLookFile {
 #[derive(Debug, Deserialize)]
 struct RawGlass {
     #[serde(default)]
+    frost: Option<f32>,
+    #[serde(default)]
+    tint: Option<f32>,
+    #[serde(default)]
+    refraction: Option<f32>,
+    #[serde(default)]
+    saturation: Option<f32>,
+    #[serde(default)]
     surface: Option<f32>,
 }
 
@@ -276,6 +299,23 @@ pub fn resolve_look_path() -> Option<PathBuf> {
         }
     }
     // Direct start fallback: <root>/<id>/<version>/<id>.exe -> <root>/look.json
+    if let Ok(exe) = env::current_exe() {
+        if let Some(root) = exe.ancestors().nth(3) {
+            let candidate = root.join("look.json");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    // Standard installed RustyFiles add-ons root fallback
+    if let Some(local) = env::var_os("LOCALAPPDATA") {
+        let candidate = PathBuf::from(local)
+            .join("rustyfiles-addons")
+            .join("look.json");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
     let exe = env::current_exe().ok()?;
     let root = exe.ancestors().nth(3)?;
     Some(root.join("look.json"))
@@ -308,6 +348,18 @@ pub fn parse_look_json(bytes: &[u8]) -> Option<LookSnapshot> {
         snap.material = MaterialKind::parse(mat);
     }
     if let Some(glass) = raw.glass {
+        if let Some(v) = glass.frost {
+            snap.glass_frost = v.clamp(0.0, 100.0);
+        }
+        if let Some(v) = glass.tint {
+            snap.glass_tint = v.clamp(0.0, 100.0);
+        }
+        if let Some(v) = glass.refraction {
+            snap.glass_refraction = v.clamp(0.0, 100.0);
+        }
+        if let Some(v) = glass.saturation {
+            snap.glass_saturation = v.clamp(0.0, 100.0);
+        }
         if let Some(s) = glass.surface {
             snap.glass_surface = s.clamp(0.0, 100.0);
         }

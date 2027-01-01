@@ -32,6 +32,20 @@ pub const CMD_ANC_RESP: u16 = 0x401E;
 pub const CMD_ANC_EVENT: u16 = 0xE003;
 pub const CMD_ANC_SET: u16 = 0xF00F;
 
+pub const CMD_LATENCY_REQ: u16 = 0xC041;
+pub const CMD_LATENCY_SET: u16 = 0xF040;
+pub const CMD_LATENCY_RESP: u16 = 0x4041;
+pub const CMD_LATENCY_EVENT: u16 = 0x7040;
+
+pub const CMD_IN_EAR_REQ: u16 = 0xC00E;
+pub const CMD_IN_EAR_SET: u16 = 0xF004;
+pub const CMD_IN_EAR_RESP: u16 = 0x400E;
+
+pub const CMD_BASS_REQ: u16 = 0xC04E;
+pub const CMD_BASS_SET: u16 = 0xF051;
+pub const CMD_BASS_RESP: u16 = 0x404E;
+pub const CMD_BASS_EVENT: u16 = 0x7051;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AncMode {
     Anc = 1,
@@ -39,23 +53,58 @@ pub enum AncMode {
     Off = 3,
 }
 
-impl AncMode {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AncLevel {
+    High = 1,
+    Mid = 2,
+    Low = 3,
+    Adaptive = 4,
+}
+
+impl AncLevel {
     pub fn to_wire(self) -> u8 {
         match self {
-            AncMode::Anc => 0x01,
+            AncLevel::High => 0x01,
+            AncLevel::Mid => 0x02,
+            AncLevel::Low => 0x03,
+            AncLevel::Adaptive => 0x04,
+        }
+    }
+
+    pub fn from_wire(raw: u8) -> Option<Self> {
+        match raw {
+            0x01 => Some(AncLevel::High),
+            0x02 => Some(AncLevel::Mid),
+            0x03 => Some(AncLevel::Low),
+            0x04 => Some(AncLevel::Adaptive),
+            _ => None,
+        }
+    }
+}
+
+impl AncMode {
+    pub fn to_wire(self, level: AncLevel) -> u8 {
+        match self {
+            AncMode::Anc => level.to_wire(),
             AncMode::Transparency => 0x07,
             AncMode::Off => 0x05,
         }
     }
 
-    pub fn from_wire(raw: u8) -> Self {
+    pub fn from_wire(raw: u8) -> (Self, Option<AncLevel>) {
         match raw {
-            0x05 => AncMode::Off,
-            0x07 => AncMode::Transparency,
-            0x01..=0x04 => AncMode::Anc,
-            _ => AncMode::Off,
+            0x05 => (AncMode::Off, None),
+            0x07 => (AncMode::Transparency, None),
+            0x01..=0x04 => (AncMode::Anc, AncLevel::from_wire(raw)),
+            _ => (AncMode::Off, None),
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairedDevice {
+    pub mac: String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone)]
@@ -69,6 +118,11 @@ pub struct BudsState {
     pub charging_right: bool,
     pub charging_case: bool,
     pub anc_mode: AncMode,
+    pub anc_level: AncLevel,
+    pub low_latency: Option<bool>,
+    pub in_ear_detection: Option<bool>,
+    pub ultra_bass_enabled: Option<bool>,
+    pub ultra_bass_level: u8,
     pub device_name: String,
     pub device_mac: String,
 }
@@ -85,6 +139,11 @@ impl Default for BudsState {
             charging_right: false,
             charging_case: false,
             anc_mode: AncMode::Off,
+            anc_level: AncLevel::High,
+            low_latency: None,
+            in_ear_detection: None,
+            ultra_bass_enabled: None,
+            ultra_bass_level: 3,
             device_name: "CMF Buds Pro 2".to_string(),
             device_mac: String::new(),
         }
@@ -152,17 +211,89 @@ impl BluetoothController {
         self.wake_flag.store(true, Ordering::SeqCst);
     }
 
-    pub fn request_anc(&self, mode: AncMode) {
+    pub fn set_initial_anc_level(&self, level: AncLevel) {
         if let Ok(mut st) = self.state.write() {
+            st.anc_level = level;
+        }
+    }
+
+    pub fn update_device_mac(&self, mac: String) {
+        if let Ok(mut cfg) = self.config.write() {
+            cfg.device_mac = mac;
+        }
+        self.trigger_reconnect();
+    }
+
+    pub fn request_anc(&self, mode: AncMode) {
+        let level = if let Ok(mut st) = self.state.write() {
             st.anc_mode = mode;
+            st.anc_level
+        } else {
+            AncLevel::High
+        };
+        notify_ui(&self.notify_hwnd);
+
+        let payload = [0x01u8, mode.to_wire(level), 0x00];
+        self.send_cmd(CMD_ANC_SET, &payload);
+    }
+
+    pub fn request_anc_level(&self, level: AncLevel) {
+        if let Ok(mut st) = self.state.write() {
+            st.anc_mode = AncMode::Anc;
+            st.anc_level = level;
         }
         notify_ui(&self.notify_hwnd);
 
-        let payload = [0x01u8, mode.to_wire(), 0x00];
+        let payload = [0x01u8, level.to_wire(), 0x00];
+        self.send_cmd(CMD_ANC_SET, &payload);
+    }
+
+    pub fn cycle_anc(&self) {
+        let next = match self.snapshot().anc_mode {
+            AncMode::Anc => AncMode::Transparency,
+            AncMode::Transparency => AncMode::Off,
+            AncMode::Off => AncMode::Anc,
+        };
+        self.request_anc(next);
+    }
+
+    pub fn request_low_latency(&self, enable: bool) {
+        if let Ok(mut st) = self.state.write() {
+            st.low_latency = Some(enable);
+        }
+        notify_ui(&self.notify_hwnd);
+
+        let payload = [if enable { 0x01u8 } else { 0x02u8 }, 0x00];
+        self.send_cmd(CMD_LATENCY_SET, &payload);
+    }
+
+    pub fn request_in_ear(&self, enable: bool) {
+        if let Ok(mut st) = self.state.write() {
+            st.in_ear_detection = Some(enable);
+        }
+        notify_ui(&self.notify_hwnd);
+
+        let payload = [0x01u8, 0x01u8, if enable { 0x01u8 } else { 0x00u8 }];
+        self.send_cmd(CMD_IN_EAR_SET, &payload);
+    }
+
+    pub fn request_ultra_bass(&self, enable: bool, level: u8) {
+        let lvl = level.clamp(1, 5);
+        if let Ok(mut st) = self.state.write() {
+            st.ultra_bass_enabled = Some(enable);
+            st.ultra_bass_level = lvl;
+        }
+        notify_ui(&self.notify_hwnd);
+
+        let payload = [if enable { 0x01u8 } else { 0x00u8 }, if enable { lvl * 2 } else { 0x00 }];
+        self.send_cmd(CMD_BASS_SET, &payload);
+    }
+
+    fn send_cmd(&self, cmd: u16, payload: &[u8]) {
         if let Ok(guard) = self.socket.lock() {
             if let Some(sock) = *guard {
                 let op = next_op_id(&self.op_id);
-                let _ = send_rfcomm_packet(sock, CMD_ANC_SET, op, &payload);
+                let _ = send_rfcomm_packet(sock, cmd, op, payload);
             }
         }
     }
@@ -264,7 +395,12 @@ fn worker_loop(
         let (target_mac, friendly_name) = if mac_cfg.is_empty() || mac_cfg.eq_ignore_ascii_case("auto") {
             detect_paired_buds_mac().unwrap_or_else(|| (String::new(), "CMF Buds Pro 2".to_string()))
         } else {
-            (mac_cfg, "CMF Buds Pro 2".to_string())
+            let name = list_paired_buds()
+                .into_iter()
+                .find(|d| d.mac.eq_ignore_ascii_case(&mac_cfg))
+                .map(|d| d.name)
+                .unwrap_or_else(|| "CMF Buds Pro 2".to_string());
+            (mac_cfg, name)
         };
 
         let Some(mac_bytes) = parse_mac_string(&target_mac) else {
@@ -355,8 +491,14 @@ fn worker_loop(
         notify_ui(&notify_hwnd);
 
         let _ = send_rfcomm_packet(sock, CMD_BATTERY_REQ, next_op_id(&op_id), &[]);
-        thread::sleep(Duration::from_millis(80));
+        thread::sleep(Duration::from_millis(60));
         let _ = send_rfcomm_packet(sock, CMD_ANC_REQ, next_op_id(&op_id), &[]);
+        thread::sleep(Duration::from_millis(40));
+        let _ = send_rfcomm_packet(sock, CMD_LATENCY_REQ, next_op_id(&op_id), &[]);
+        thread::sleep(Duration::from_millis(40));
+        let _ = send_rfcomm_packet(sock, CMD_IN_EAR_REQ, next_op_id(&op_id), &[]);
+        thread::sleep(Duration::from_millis(40));
+        let _ = send_rfcomm_packet(sock, CMD_BASS_REQ, next_op_id(&op_id), &[]);
 
         let mut rx_buf: Vec<u8> = Vec::with_capacity(512);
         let mut temp_buf = [0u8; 1024];
@@ -370,8 +512,14 @@ fn worker_loop(
                 if !send_rfcomm_packet(sock, CMD_BATTERY_REQ, next_op_id(&op_id), &[]) {
                     break;
                 }
-                thread::sleep(Duration::from_millis(50));
+                thread::sleep(Duration::from_millis(40));
                 let _ = send_rfcomm_packet(sock, CMD_ANC_REQ, next_op_id(&op_id), &[]);
+                thread::sleep(Duration::from_millis(35));
+                let _ = send_rfcomm_packet(sock, CMD_LATENCY_REQ, next_op_id(&op_id), &[]);
+                thread::sleep(Duration::from_millis(35));
+                let _ = send_rfcomm_packet(sock, CMD_IN_EAR_REQ, next_op_id(&op_id), &[]);
+                thread::sleep(Duration::from_millis(35));
+                let _ = send_rfcomm_packet(sock, CMD_BASS_REQ, next_op_id(&op_id), &[]);
                 last_poll = Instant::now();
             }
 
@@ -420,9 +568,36 @@ fn worker_loop(
                             updated = true;
                         }
                     } else if cmd == CMD_ANC_RESP || cmd == CMD_ANC_EVENT {
-                        if let Some(mode) = parse_anc_frame(cmd, payload) {
+                        if let Some((mode, maybe_lvl)) = parse_anc_frame(cmd, payload) {
                             if let Ok(mut st) = state.write() {
                                 st.anc_mode = mode;
+                                if let Some(lvl) = maybe_lvl {
+                                    st.anc_level = lvl;
+                                }
+                                updated = true;
+                            }
+                        }
+                    } else if cmd == CMD_LATENCY_RESP || cmd == CMD_LATENCY_EVENT {
+                        if let Some(enabled) = parse_latency_frame(cmd, payload) {
+                            if let Ok(mut st) = state.write() {
+                                st.low_latency = Some(enabled);
+                                updated = true;
+                            }
+                        }
+                    } else if cmd == CMD_IN_EAR_RESP {
+                        if let Some(enabled) = parse_in_ear_frame(payload) {
+                            if let Ok(mut st) = state.write() {
+                                st.in_ear_detection = Some(enabled);
+                                updated = true;
+                            }
+                        }
+                    } else if cmd == CMD_BASS_RESP || cmd == CMD_BASS_EVENT {
+                        if let Some((enabled, lvl)) = parse_bass_frame(payload) {
+                            if let Ok(mut st) = state.write() {
+                                st.ultra_bass_enabled = Some(enabled);
+                                if lvl >= 1 {
+                                    st.ultra_bass_level = lvl.clamp(1, 5);
+                                }
                                 updated = true;
                             }
                         }
@@ -550,7 +725,7 @@ pub fn parse_battery_frame(payload: &[u8]) -> ParsedBattery {
     out
 }
 
-pub fn parse_anc_frame(cmd: u16, payload: &[u8]) -> Option<AncMode> {
+pub fn parse_anc_frame(cmd: u16, payload: &[u8]) -> Option<(AncMode, Option<AncLevel>)> {
     if payload.is_empty() {
         return None;
     }
@@ -570,6 +745,41 @@ pub fn parse_anc_frame(cmd: u16, payload: &[u8]) -> Option<AncMode> {
     Some(AncMode::from_wire(raw))
 }
 
+pub fn parse_latency_frame(cmd: u16, payload: &[u8]) -> Option<bool> {
+    if payload.is_empty() {
+        return None;
+    }
+    let raw = if cmd == CMD_LATENCY_EVENT && payload.len() >= 2 && payload[0] == 0x01 && (payload[1] == 0x01 || payload[1] == 0x02) {
+        payload[1]
+    } else {
+        payload[0]
+    };
+    match raw {
+        0x01 => Some(true),
+        0x00 | 0x02 => Some(false),
+        _ => None,
+    }
+}
+
+pub fn parse_in_ear_frame(payload: &[u8]) -> Option<bool> {
+    if payload.len() >= 3 {
+        Some(payload[2] == 0x01)
+    } else if !payload.is_empty() {
+        Some(payload[0] == 0x01)
+    } else {
+        None
+    }
+}
+
+pub fn parse_bass_frame(payload: &[u8]) -> Option<(bool, u8)> {
+    if payload.len() < 2 {
+        return None;
+    }
+    let enabled = payload[0] == 0x01;
+    let level = (payload[1] / 2).clamp(1, 5);
+    Some((enabled, level))
+}
+
 pub fn parse_mac_string(mac_str: &str) -> Option<[u8; 6]> {
     let clean: String = mac_str
         .chars()
@@ -585,7 +795,7 @@ pub fn parse_mac_string(mac_str: &str) -> Option<[u8; 6]> {
     Some(out)
 }
 
-pub fn detect_paired_buds_mac() -> Option<(String, String)> {
+pub fn list_paired_buds() -> Vec<PairedDevice> {
     let subkey: Vec<u16> = "SYSTEM\\CurrentControlSet\\Services\\BTHPORT\\Parameters\\Devices\0"
         .encode_utf16()
         .collect();
@@ -600,12 +810,12 @@ pub fn detect_paired_buds_mac() -> Option<(String, String)> {
         )
     } != ERROR_SUCCESS
     {
-        return None;
+        return Vec::new();
     }
 
     let mut index = 0u32;
     let mut name_buf = [0u16; 256];
-    let mut result = None;
+    let mut devices = Vec::new();
     let val_name: Vec<u16> = "Name\0".encode_utf16().collect();
 
     loop {
@@ -650,7 +860,9 @@ pub fn detect_paired_buds_mac() -> Option<(String, String)> {
                 let lower = friendly.to_ascii_lowercase();
                 if (lower.contains("buds pro 2")
                     || lower.contains("cmf buds")
-                    || lower.contains("nothing"))
+                    || lower.contains("nothing")
+                    || lower.contains("ear (")
+                    || lower.contains("ear stick"))
                     && raw_mac.len() == 12
                 {
                     let formatted = format!(
@@ -662,11 +874,10 @@ pub fn detect_paired_buds_mac() -> Option<(String, String)> {
                         &raw_mac[8..10].to_ascii_uppercase(),
                         &raw_mac[10..12].to_ascii_uppercase(),
                     );
-                    result = Some((formatted, friendly));
-                    unsafe {
-                        let _ = RegCloseKey(dev_key);
-                    }
-                    break;
+                    devices.push(PairedDevice {
+                        mac: formatted,
+                        name: friendly,
+                    });
                 }
             }
             unsafe {
@@ -678,7 +889,14 @@ pub fn detect_paired_buds_mac() -> Option<(String, String)> {
     unsafe {
         let _ = RegCloseKey(hkey);
     }
-    result
+    devices
+}
+
+pub fn detect_paired_buds_mac() -> Option<(String, String)> {
+    list_paired_buds()
+        .into_iter()
+        .next()
+        .map(|d| (d.mac, d.name))
 }
 
 #[cfg(test)]
@@ -712,16 +930,30 @@ mod tests {
     fn anc_frame_parsing() {
         assert_eq!(
             parse_anc_frame(CMD_ANC_RESP, &[0x02, 0x01, 0x00, 0x01, 0x07, 0x00]),
-            Some(AncMode::Transparency)
+            Some((AncMode::Transparency, None))
         );
         assert_eq!(
             parse_anc_frame(CMD_ANC_EVENT, &[0x01, 0x01, 0x00]),
-            Some(AncMode::Anc)
+            Some((AncMode::Anc, Some(AncLevel::High)))
+        );
+        assert_eq!(
+            parse_anc_frame(CMD_ANC_EVENT, &[0x01, 0x04, 0x00]),
+            Some((AncMode::Anc, Some(AncLevel::Adaptive)))
         );
         assert_eq!(
             parse_anc_frame(CMD_ANC_EVENT, &[0x01, 0x05, 0x00]),
-            Some(AncMode::Off)
+            Some((AncMode::Off, None))
         );
+    }
+
+    #[test]
+    fn extra_modes_frame_parsing() {
+        assert_eq!(parse_latency_frame(CMD_LATENCY_RESP, &[0x01]), Some(true));
+        assert_eq!(parse_latency_frame(CMD_LATENCY_RESP, &[0x02]), Some(false));
+        assert_eq!(parse_in_ear_frame(&[0x01, 0x01, 0x01]), Some(true));
+        assert_eq!(parse_in_ear_frame(&[0x01, 0x01, 0x00]), Some(false));
+        assert_eq!(parse_bass_frame(&[0x01, 6]), Some((true, 3)));
+        assert_eq!(parse_bass_frame(&[0x00, 0]), Some((false, 1)));
     }
 
     #[test]

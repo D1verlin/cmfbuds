@@ -18,7 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW};
 use windows::core::PCWSTR;
 
 use crate::look::ThemeKind;
-use crate::ui::{CONTROLLER_CLASS_NAME, WM_APP_QUIT, WM_APP_SHOW_FLYOUT};
+use crate::ui::{CONTROLLER_CLASS_NAME, WM_APP_QUIT, WM_APP_SHOW_FLYOUT, WM_APP_SHOW_SETTINGS};
 
 fn find_running_controller() -> Option<windows::Win32::Foundation::HWND> {
     let cls: Vec<u16> = format!("{CONTROLLER_CLASS_NAME}\0").encode_utf16().collect();
@@ -35,6 +35,7 @@ fn main() {
 
     let mut uninstall = false;
     let mut quit = false;
+    let mut open_settings = false;
     let mut initial_theme = ThemeKind::Dark;
     let mut initial_lang: Option<String> = None;
 
@@ -43,6 +44,7 @@ fn main() {
         match args[i].as_str() {
             "--uninstall" => uninstall = true,
             "--quit" => quit = true,
+            "--settings" => open_settings = true,
             "--theme" => {
                 if let Some(val) = args.get(i + 1) {
                     initial_theme = ThemeKind::parse(val);
@@ -89,8 +91,13 @@ fn main() {
     let already_running = unsafe { GetLastError() == ERROR_ALREADY_EXISTS };
     if already_running {
         if let Some(hwnd) = find_running_controller() {
+            let msg = if open_settings {
+                WM_APP_SHOW_SETTINGS
+            } else {
+                WM_APP_SHOW_FLYOUT
+            };
             unsafe {
-                let _ = PostMessageW(hwnd, WM_APP_SHOW_FLYOUT, WPARAM(0), LPARAM(0));
+                let _ = PostMessageW(hwnd, msg, WPARAM(0), LPARAM(0));
             }
         }
         if let Some(m) = mutex {
@@ -105,7 +112,7 @@ fn main() {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
 
-    ui::run(initial_theme, initial_lang);
+    ui::run(initial_theme, initial_lang, open_settings);
 
     if let Some(m) = mutex {
         unsafe {
